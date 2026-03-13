@@ -153,6 +153,7 @@ export class SyncService {
           skip: offset,
           take: FETCH_BATCH_SIZE,
         });
+        const JOB_UPDATE_EVERY = 1000;
         for (let i = 0; i < files.length; i += concurrency) {
           const batch = files.slice(i, i + concurrency);
           const results = await Promise.all(
@@ -173,15 +174,21 @@ export class SyncService {
             } else if (r.result === 'SKIPPED') skipped++;
             else failed++;
           }
-          await this.prisma.syncJob.update({
-            where: { id: jobId },
-            data: {
-              syncedFiles: synced,
-              skippedFiles: skipped,
-              failedFiles: failed,
-              syncedBytes: BigInt(syncedBytes),
-            },
-          });
+          const totalProcessed = synced + skipped + failed;
+          if (
+            totalProcessed % JOB_UPDATE_EVERY < batch.length ||
+            totalProcessed === totalFiles
+          ) {
+            await this.prisma.syncJob.update({
+              where: { id: jobId },
+              data: {
+                syncedFiles: synced,
+                skippedFiles: skipped,
+                failedFiles: failed,
+                syncedBytes: BigInt(syncedBytes),
+              },
+            });
+          }
         }
         const done = Math.min(offset + files.length, totalFiles);
         if (
