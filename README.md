@@ -1,98 +1,145 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# R2-to-MinIO Sync
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+Incrementally sync objects from a **Cloudflare R2** bucket to **MinIO** via a REST API. Built with [NestJS](https://nestjs.com), [Prisma](https://www.prisma.io) (SQLite), and the AWS S3 SDK (R2 and MinIO are S3-compatible).
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+## Features
 
-## Description
+- **Streaming-style transfers** — Objects are buffered per file and uploaded to MinIO (reliable under high concurrency).
+- **Job queue** — One sync runs at a time; additional requests are queued and run in order.
+- **Incremental sync** — Skips objects that already exist in MinIO with the same ETag.
+- **Filters** — Optional prefix and file-extension filters per job.
+- **Deletion detection** — Flags objects that exist in MinIO but no longer in R2 (no auto-delete).
+- **Retries** — Per-file retries (default 3) with failure tracking.
+- **Progress** — Job status, file counts, and paginated file/deleted lists via API.
+- **Scalable for large buckets** — Batch DB inserts, chunked file processing, and configurable concurrency (e.g. 50–100 for 100K+ files).
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+## Requirements
 
-## Project setup
+- **Node.js** 20+
+- **MinIO** (or any S3-compatible store) for destination
+- **Cloudflare R2** bucket and API credentials (read-only recommended)
+
+## Quick start
+
+### 1. Install dependencies
 
 ```bash
-$ yarn install
+yarn install
 ```
 
-## Compile and run the project
+### 2. Environment
+
+Copy the example env and set your credentials:
 
 ```bash
-# development
-$ yarn run start
-
-# watch mode
-$ yarn run start:dev
-
-# production mode
-$ yarn run start:prod
+cp .env.example .env
 ```
 
-## Run tests
+Edit `.env` and set at least:
+
+| Variable            | Description                          |
+|---------------------|--------------------------------------|
+| `DATABASE_URL`      | SQLite DB path, e.g. `file:./prisma/dev.db` |
+| `R2_ACCOUNT_ID`     | Cloudflare account ID                |
+| `R2_ACCESS_KEY_ID`  | R2 API access key                    |
+| `R2_SECRET_ACCESS_KEY` | R2 API secret key                |
+| `R2_BUCKET_NAME`    | Source R2 bucket name                |
+| `MINIO_ENDPOINT`    | MinIO endpoint (e.g. `http://localhost:9000`) |
+| `MINIO_ACCESS_KEY`  | MinIO access key                     |
+| `MINIO_SECRET_KEY`  | MinIO secret key                     |
+| `MINIO_BUCKET_NAME` | Destination bucket name              |
+
+### 3. Database
 
 ```bash
-# unit tests
-$ yarn run test
-
-# e2e tests
-$ yarn run test:e2e
-
-# test coverage
-$ yarn run test:cov
+npx prisma generate
+npx prisma migrate dev --name init
 ```
 
-## Deployment
+Use the same `DATABASE_URL` as in `.env` (e.g. `file:./prisma/dev.db` for SQLite).
 
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
-
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
+### 4. Run
 
 ```bash
-$ yarn install -g @nestjs/mau
-$ mau deploy
+# Development (watch)
+yarn run start:dev
+
+# Production
+yarn run build
+yarn run start:prod
 ```
 
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
+The API is available at `http://localhost:3000` (or `PORT` from `.env`).
 
-## Resources
+## API overview
 
-Check out a few resources that may come in handy when working with NestJS:
+| Method | Endpoint                   | Description                          |
+|--------|----------------------------|--------------------------------------|
+| `POST` | `/api/sync`                | Start or queue a sync job            |
+| `GET`  | `/api/sync`                | List recent jobs                     |
+| `GET`  | `/api/sync/queue`          | Current queue (running + queued IDs) |
+| `GET`  | `/api/sync/:jobId`         | Job progress and status              |
+| `GET`  | `/api/sync/:jobId/files`   | Paginated file details (`?status=FAILED&page=1&limit=20`) |
+| `GET`  | `/api/sync/:jobId/deleted` | Objects in MinIO but not in R2      |
 
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
+### Start a sync
 
-## Support
+```bash
+# Default (all objects, concurrency 20)
+curl -X POST http://localhost:3000/api/sync
 
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
+# With options (prefix, extensions, concurrency)
+curl -X POST http://localhost:3000/api/sync \
+  -H "Content-Type: application/json" \
+  -d '{"prefix": "uploads/", "extensions": [".jpg", ".png"], "concurrency": 50}'
+```
 
-## Stay in touch
+Response example: `{"jobId":"uuid","message":"Sync job started."}` or `"Job queued at position 1."`
 
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
+### Check progress
+
+```bash
+curl http://localhost:3000/api/sync/<jobId>
+```
+
+Use `jobId` from the start response. Poll until `status` is `COMPLETED` or `FAILED`.
+
+Full request/response details and schemas are in **`openapi.yaml`** (OpenAPI 3.0).
+
+## Scripts
+
+| Command           | Description                |
+|-------------------|----------------------------|
+| `yarn run start:dev`  | Run in watch mode       |
+| `yarn run start:prod` | Build and run production |
+| `yarn run build`      | Compile to `dist/`     |
+| `yarn run lint`       | Lint and fix            |
+| `yarn run test`       | Unit tests              |
+| `yarn run test:e2e`   | E2E tests               |
+
+## Project structure
+
+```
+├── openapi.yaml          # OpenAPI (Swagger) spec for all endpoints
+├── prisma/
+│   ├── schema.prisma    # SyncJob, SyncedFile, DeletedFile
+│   └── migrations/
+├── src/
+│   ├── main.ts
+│   ├── app.module.ts
+│   ├── prisma/          # PrismaModule, PrismaService (SQLite)
+│   ├── storage/         # R2Service, MinioService
+│   └── sync/            # SyncService, SyncController, DTOs
+├── .env.example
+└── Implementation-plan.md  # Detailed setup and test checklist
+```
+
+## Performance tips (large buckets)
+
+- Use **`concurrency`** (e.g. 50–100) to increase parallel transfers; default is 20.
+- The service uses batched DB inserts and progress updates, and processes files in chunks to limit memory use.
+- For very large runs (e.g. 100K+ files), run with a higher concurrency and monitor memory and R2/MinIO limits.
 
 ## License
 
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+UNLICENSED (private). NestJS is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
