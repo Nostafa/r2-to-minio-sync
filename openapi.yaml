@@ -1,0 +1,446 @@
+openapi: 3.0.3
+info:
+  title: R2-to-MinIO Sync API
+  description: |
+    REST API for incrementally syncing objects from a Cloudflare R2 bucket to MinIO.
+    Supports streaming transfers, a job queue, retries, prefix/extension filtering,
+    deletion detection, and progress tracking.
+  version: 0.0.1
+  contact:
+    name: R2-to-MinIO Sync
+
+servers:
+  - url: http://localhost:3000
+    description: Local development
+
+tags:
+  - name: Sync
+    description: Sync job lifecycle and progress
+
+paths:
+  /api/sync:
+    post:
+      tags: [Sync]
+      summary: Start or queue a sync job
+      description: |
+        Starts a new sync from R2 to MinIO. If another job is already running,
+        the request is queued and returns a message with the queue position.
+        The sync runs asynchronously; use GET /api/sync/{jobId} to poll progress.
+      operationId: startSync
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StartSyncDto'
+            examples:
+              default:
+                summary: Default (all files, concurrency 5)
+                value: {}
+              imagesOnly:
+                summary: Sync only images
+                value:
+                  extensions: ['.jpg', '.png', '.webp']
+              prefixFilter:
+                summary: Sync only objects under a prefix
+                value:
+                  prefix: 'uploads/2024/'
+              highConcurrency:
+                summary: Higher parallel transfers
+                value:
+                  concurrency: 10
+      responses:
+        '201':
+          description: Sync job started or queued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StartSyncResponse'
+        '400':
+          description: Validation error (e.g. invalid concurrency)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationError'
+
+    get:
+      tags: [Sync]
+      summary: List recent jobs
+      description: Returns the most recent sync jobs, newest first. Use this to discover job IDs for progress checks.
+      operationId: listJobs
+      parameters:
+        - name: limit
+          in: query
+          description: Maximum number of jobs to return (default 20)
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: List of sync jobs
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SyncJob'
+
+  /api/sync/queue:
+    get:
+      tags: [Sync]
+      summary: Current queue state
+      description: Returns the currently running job ID (if any) and the list of queued job IDs waiting to run.
+      operationId: getQueue
+      responses:
+        '200':
+          description: Queue state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QueueState'
+
+  /api/sync/{jobId}:
+    get:
+      tags: [Sync]
+      summary: Job progress and details
+      description: |
+        Returns a single sync job by ID, including status, counts (total/synced/skipped/failed/deleted),
+        bytes, filters, and timestamps. Use this to poll for completion and progress percentage.
+      operationId: getJob
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          description: UUID of the sync job
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Job details and progress
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncJob'
+        '404':
+          description: Job not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotFoundError'
+
+  /api/sync/{jobId}/files:
+    get:
+      tags: [Sync]
+      summary: File-level details for a job
+      description: |
+        Returns paginated file-level records for the given job. Optionally filter by status
+        (e.g. FAILED to inspect errors and retry counts). Useful for debugging and retry decisions.
+      operationId: getJobFiles
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          description: UUID of the sync job
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          description: Filter by file status (PENDING, SYNCED, FAILED, SKIPPED)
+          required: false
+          schema:
+            type: string
+            enum: [PENDING, SYNCED, FAILED, SKIPPED]
+        - name: page
+          in: query
+          description: Page number (1-based)
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: limit
+          in: query
+          description: Items per page (max 100)
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: Paginated file list
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobFilesResponse'
+        '404':
+          description: Job not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotFoundError'
+
+  /api/sync/{jobId}/deleted:
+    get:
+      tags: [Sync]
+      summary: Files flagged as deleted (in MinIO but not in R2)
+      description: |
+        Returns the list of object keys that exist in MinIO but were no longer present in R2
+        at sync time. These are flagged for awareness only; the API does not auto-delete them from MinIO.
+      operationId: getJobDeleted
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          description: UUID of the sync job
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: List of deleted-file records
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/DeletedFile'
+        '404':
+          description: Job not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotFoundError'
+
+components:
+  schemas:
+    StartSyncDto:
+      type: object
+      description: Optional filters and options for a new sync job
+      properties:
+        prefix:
+          type: string
+          description: Only sync objects whose key starts with this prefix (e.g. "images/")
+          example: 'uploads/'
+        extensions:
+          type: array
+          items:
+            type: string
+          description: Only sync objects with these file extensions (e.g. [".jpg", ".png"])
+          example: ['.jpg', '.png']
+        concurrency:
+          type: integer
+          minimum: 1
+          maximum: 20
+          default: 5
+          description: Number of files to transfer in parallel
+      additionalProperties: false
+
+    StartSyncResponse:
+      type: object
+      required: [jobId, message]
+      properties:
+        jobId:
+          type: string
+          format: uuid
+          description: ID of the created (or queued) sync job
+        message:
+          type: string
+          description: Human-readable status (e.g. "Sync job started." or "Job queued at position 1.")
+      additionalProperties: false
+
+    SyncJob:
+      type: object
+      description: A single sync run (R2 → MinIO) with progress and outcome
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [PENDING, QUEUED, RUNNING, COMPLETED, FAILED]
+          description: Current job state
+        totalFiles:
+          type: integer
+          description: Total number of files considered for sync
+        syncedFiles:
+          type: integer
+          description: Files successfully copied to MinIO
+        skippedFiles:
+          type: integer
+          description: Files skipped (unchanged, same etag)
+        failedFiles:
+          type: integer
+          description: Files that failed after retries
+        deletedFiles:
+          type: integer
+          description: Files present in MinIO but missing from R2 (flagged only)
+        totalBytes:
+          type: string
+          description: Total size in bytes (serialized as string for bigint)
+        syncedBytes:
+          type: string
+          description: Bytes successfully synced (serialized as string for bigint)
+        prefixFilter:
+          type: string
+          nullable: true
+          description: Prefix filter applied to this job
+        extensionFilter:
+          type: string
+          nullable: true
+          description: Comma-separated extension filter applied to this job
+        concurrency:
+          type: integer
+          description: Concurrency level used for this job
+        errorMessage:
+          type: string
+          nullable: true
+          description: Set when status is FAILED
+        startedAt:
+          type: string
+          format: date-time
+          nullable: true
+        completedAt:
+          type: string
+          format: date-time
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+      additionalProperties: true
+
+    SyncedFile:
+      type: object
+      description: Per-file sync record for a job
+      properties:
+        id:
+          type: string
+          format: uuid
+        key:
+          type: string
+          description: Object key (path) in R2/MinIO
+        etag:
+          type: string
+        size:
+          type: string
+          description: File size in bytes (serialized as string for bigint)
+        contentType:
+          type: string
+          nullable: true
+        lastModified:
+          type: string
+          format: date-time
+          nullable: true
+        status:
+          type: string
+          enum: [PENDING, SYNCED, FAILED, SKIPPED]
+        retryCount:
+          type: integer
+          description: Number of transfer attempts (up to max retries)
+        errorMessage:
+          type: string
+          nullable: true
+          description: Last error message if status is FAILED
+        syncedAt:
+          type: string
+          format: date-time
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        syncJobId:
+          type: string
+          format: uuid
+      additionalProperties: true
+
+    DeletedFile:
+      type: object
+      description: Object key present in MinIO but no longer in R2 (flagged, not auto-deleted)
+      properties:
+        id:
+          type: string
+          format: uuid
+        key:
+          type: string
+          description: Object key in MinIO
+        detectedAt:
+          type: string
+          format: date-time
+        syncJobId:
+          type: string
+          format: uuid
+      additionalProperties: true
+
+    QueueState:
+      type: object
+      properties:
+        running:
+          type: string
+          format: uuid
+          nullable: true
+          description: Job ID currently running, or null if idle
+        queued:
+          type: array
+          items:
+            type: string
+            format: uuid
+          description: Job IDs waiting in queue, in order
+      additionalProperties: false
+
+    JobFilesResponse:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/SyncedFile'
+        total:
+          type: integer
+          description: Total number of files matching the filter
+        page:
+          type: integer
+          description: Current page number
+        limit:
+          type: integer
+          description: Page size
+      additionalProperties: false
+
+    ValidationError:
+      type: object
+      description: Standard validation error response (e.g. class-validator)
+      properties:
+        statusCode:
+          type: integer
+          example: 400
+        message:
+          type: array
+          items:
+            type: string
+        error:
+          type: string
+          example: Bad Request
+
+    NotFoundError:
+      type: object
+      properties:
+        statusCode:
+          type: integer
+          example: 404
+        message:
+          type: string
+          example: Job not found
+        error:
+          type: string
+          example: Not Found

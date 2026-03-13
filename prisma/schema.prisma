@@ -1,0 +1,76 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Get a free hosted Postgres database in seconds: `npx create-db`
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+model SyncJob {
+  id              String    @id @default(uuid())
+  status          String    @default("PENDING") // PENDING | QUEUED | RUNNING | COMPLETED | FAILED
+  totalFiles      Int       @default(0)
+  syncedFiles     Int       @default(0)
+  skippedFiles    Int       @default(0)
+  failedFiles     Int       @default(0)
+  deletedFiles    Int       @default(0) // files found in MinIO but missing from R2
+  totalBytes      Int       @default(0)
+  syncedBytes     Int       @default(0)
+  prefixFilter    String?
+  extensionFilter String?
+  concurrency     Int       @default(5)
+  errorMessage    String?
+  startedAt       DateTime?
+  completedAt     DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  files          SyncedFile[]
+  flaggedDeletes DeletedFile[]
+
+  @@index([status])
+  @@index([createdAt])
+}
+
+model SyncedFile {
+  id           String    @id @default(uuid())
+  key          String
+  etag         String
+  size         Int       @default(0)
+  contentType  String?
+  lastModified DateTime?
+  status       String    @default("PENDING") // PENDING | SYNCED | FAILED | SKIPPED
+  retryCount   Int       @default(0)
+  errorMessage String?
+  syncedAt     DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  syncJob   SyncJob @relation(fields: [syncJobId], references: [id], onDelete: Cascade)
+  syncJobId String
+
+  @@unique([syncJobId, key])
+  @@index([key])
+  @@index([status])
+  @@index([syncJobId])
+}
+
+/// Files found in MinIO but no longer present in R2.
+/// Flagged for awareness — NOT auto-deleted.
+model DeletedFile {
+  id         String   @id @default(uuid())
+  key        String
+  detectedAt DateTime @default(now())
+
+  syncJob   SyncJob @relation(fields: [syncJobId], references: [id], onDelete: Cascade)
+  syncJobId String
+
+  @@unique([syncJobId, key])
+  @@index([syncJobId])
+}
