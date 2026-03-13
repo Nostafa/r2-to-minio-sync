@@ -268,7 +268,9 @@ export class SyncService {
     maxRetries: number,
     fileSizeBytes: number,
   ): Promise<
-    { result: 'SYNCED'; size: number } | { result: 'SKIPPED' } | { result: 'FAILED' }
+    | { result: 'SYNCED'; size: number }
+    | { result: 'SKIPPED' }
+    | { result: 'FAILED' }
   > {
     const existing = await this.minio.headObject(key);
     if (existing?.etag === expectedEtag) {
