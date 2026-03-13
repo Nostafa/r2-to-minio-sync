@@ -42,15 +42,15 @@
 ## Phase 3: Environment Configuration
 
 - [x] Copy the provided `.env.example` into your project root
-- [ ] Rename to `.env` and fill in your real credentials:
-  - [ ] `R2_ACCOUNT_ID`
-  - [ ] `R2_ACCESS_KEY_ID`
-  - [ ] `R2_SECRET_ACCESS_KEY`
-  - [ ] `R2_BUCKET_NAME`
-  - [ ] `MINIO_ENDPOINT` (e.g. `http://localhost:9000`)
-  - [ ] `MINIO_ACCESS_KEY`
-  - [ ] `MINIO_SECRET_KEY`
-  - [ ] `MINIO_BUCKET_NAME`
+- [x] Rename to `.env` and fill in your real credentials:
+  - [x] `R2_ACCOUNT_ID`
+  - [x] `R2_ACCESS_KEY_ID`
+  - [x] `R2_SECRET_ACCESS_KEY`
+  - [x] `R2_BUCKET_NAME`
+  - [x] `MINIO_ENDPOINT` (e.g. `http://localhost:9000`)
+  - [x] `MINIO_ACCESS_KEY`
+  - [x] `MINIO_SECRET_KEY`
+  - [x] `MINIO_BUCKET_NAME`
 - [x] Add `.env` and `prisma/dev.db` to `.gitignore`
 
 ---
@@ -131,8 +131,8 @@
   - [x] `R2 client ready → bucket: <your-bucket>`
   - [x] `MinIO client ready → bucket: <your-bucket>`
   - [x] `Sync service running on http://localhost:3000`
-- [ ] If R2 connection fails → double-check `R2_ACCOUNT_ID` and credentials
-- [ ] If MinIO connection fails → verify MinIO is running (`systemctl status minio`) and endpoint is correct
+- [x] If R2 connection fails → double-check `R2_ACCOUNT_ID` and credentials
+- [x] If MinIO connection fails → verify MinIO is running (`systemctl status minio`) and endpoint is correct
 
 ---
 
@@ -259,7 +259,7 @@
 
 ### 8.1 Build & Process Manager
 
-- [ ] Build the project:
+- [x] Build the project:
   ```bash
   yarn run build
   ```
@@ -267,13 +267,13 @@
   ```bash
   yarn install -g pm2
   ```
-- [ ] Create `ecosystem.config.js`:
+- [x] Create `ecosystem.config.js`:
   ```js
   module.exports = {
     apps: [
       {
         name: 'r2-minio-sync',
-        script: 'dist/main.js',
+        script: 'dist/src/main.js',
         instances: 1,
         env: { NODE_ENV: 'production' },
       },
@@ -300,7 +300,7 @@
 
 ### 8.3 Security
 
-- [ ] Set restrictive permissions on `.env` (`chmod 600 .env`)
+- [x] Set restrictive permissions on `.env` (`chmod 600 .env`)
 - [ ] If MinIO is not on localhost, configure firewall:
   ```bash
   sudo ufw allow from <app-ip> to any port 9000
@@ -308,8 +308,10 @@
 
 ### 8.4 Database Maintenance
 
-- [ ] Schedule periodic `VACUUM` on the SQLite DB to reclaim space
-- [ ] (Optional) Add a cleanup script to purge `SyncJob` records older than N days
+- [x] Schedule periodic `VACUUM` on the SQLite DB to reclaim space
+- [x] (Optional) Add a cleanup script to purge `SyncJob` records older than N days
+
+  Use `scripts/db-maintenance.js`: run `node scripts/db-maintenance.js` for VACUUM only, or `node scripts/db-maintenance.js --purge 30` to also remove jobs older than 30 days. Schedule via cron if desired (e.g. weekly).
 
 ---
 
@@ -343,7 +345,10 @@
 your-nestjs-app/
 ├── .env                          ← your credentials (DO NOT commit)
 ├── .env.example                  ← template
+├── ecosystem.config.js           ← PM2 config (script: dist/src/main.js)
 ├── prisma.config.ts              ← Prisma CLI config (schema, migrations, datasource URL)
+├── scripts/
+│   └── db-maintenance.js         ← VACUUM + optional purge of old SyncJob records
 ├── prisma/
 │   ├── schema.prisma             ← DB schema (3 models)
 │   └── dev.db                    ← SQLite database (auto-created)

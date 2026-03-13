@@ -115,7 +115,7 @@ export class SyncService {
 
       await this.prisma.syncJob.update({
         where: { id: jobId },
-        data: { totalFiles, totalBytes: BigInt(totalBytes) },
+        data: { totalFiles, totalBytes: Number(totalBytes) },
       });
 
       const BATCH_INSERT_SIZE = 1000;
@@ -126,7 +126,7 @@ export class SyncService {
             syncJobId: jobId,
             key: obj.key,
             etag: obj.etag ?? '',
-            size: BigInt(obj.size ?? 0),
+            size: Number(obj.size ?? 0),
             contentType: obj.contentType ?? null,
             lastModified: obj.lastModified ?? null,
           })),
@@ -185,7 +185,7 @@ export class SyncService {
                 syncedFiles: synced,
                 skippedFiles: skipped,
                 failedFiles: failed,
-                syncedBytes: BigInt(syncedBytes),
+                syncedBytes: Number(syncedBytes),
               },
             });
           }
