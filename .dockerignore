@@ -1,0 +1,16 @@
+node_modules
+dist
+.git
+.gitignore
+*.md
+.env
+.env.*
+!.env.example
+coverage
+.nyc_output
+*.log
+.vscode
+.idea
+prisma/dev.db
+prisma/dev.db-journal
+dev.db

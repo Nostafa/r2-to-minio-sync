@@ -71,6 +71,25 @@ yarn run start:prod
 
 The API is available at `http://localhost:3000` (or `PORT` from `.env`).
 
+## Docker
+
+Build and run with a **persistent SQLite file** on a volume (recommended):
+
+```bash
+docker build -t r2-to-minio-sync .
+
+docker run --rm -p 3000:3000 \
+  --env-file .env \
+  -e DATABASE_URL=file:/data/dev.db \
+  -v r2-sync-sqlite:/data \
+  r2-to-minio-sync
+```
+
+On startup the container runs **`prisma migrate deploy`** (via `docker-entrypoint.sh`), then starts the app. Ensure `.env` includes R2/MinIO settings; override `DATABASE_URL` as above so the DB survives container restarts.
+
+- **Image:** multi-stage build (Node 22), non-root `node` user, health check on `GET /api/sync`.
+- **`.dockerignore`** excludes `node_modules`, local DB files, and secrets patterns.
+
 ## API overview
 
 | Method | Endpoint                   | Description                          |
