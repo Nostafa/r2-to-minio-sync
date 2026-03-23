@@ -26,7 +26,14 @@ export class SyncController {
       `POST /api/sync — prefix=${dto.prefix ?? '(all)'} extensions=${dto.extensions?.length ? dto.extensions.join(',') : '(all)'} concurrency=${dto.concurrency ?? 5}`,
     );
     const result = await this.syncService.startSync(dto);
-    this.logger.log(`Sync response: jobId=${result.jobId} — ${result.message}`);
+    if ('dryRun' in result && result.dryRun) {
+      this.logger.log(
+        `Dry run: ${result.totalFiles} files, ${result.totalBytes} bytes`,
+      );
+    } else {
+      const r = result as { jobId: string; message: string };
+      this.logger.log(`Sync response: jobId=${r.jobId} — ${r.message}`);
+    }
     return result;
   }
 
@@ -39,6 +46,16 @@ export class SyncController {
   @Get('queue')
   getQueue() {
     return this.syncService.getQueue();
+  }
+
+  @Post(':jobId/cancel')
+  async cancel(@Param('jobId') jobId: string) {
+    return this.syncService.cancelJob(jobId);
+  }
+
+  @Post(':jobId/retry-failed')
+  async retryFailed(@Param('jobId') jobId: string) {
+    return this.syncService.retryFailedFiles(jobId);
   }
 
   @Get(':jobId')

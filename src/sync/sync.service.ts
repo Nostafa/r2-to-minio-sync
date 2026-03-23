@@ -1,4 +1,10 @@
-import { Injectable, Logger } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  NotFoundException,
+  BadRequestException,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { R2Service } from '../storage/r2.service.js';
 import { MinioService } from '../storage/minio.service.js';
@@ -15,21 +21,36 @@ export class SyncService {
   private readonly logger = new Logger(SyncService.name);
   private runningJobId: string | null = null;
   private queue: string[] = [];
+  private cancelledJobIds = new Set<string>();
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly r2: R2Service,
     private readonly minio: MinioService,
+    private readonly config: ConfigService,
   ) {}
 
   async startSync(
     dto: StartSyncDto,
-  ): Promise<{ jobId: string; message: string }> {
+  ): Promise<
+    | { jobId: string; message: string }
+    | { dryRun: true; totalFiles: number; totalBytes: number; keys: string[] }
+  > {
     const concurrency = dto.concurrency ?? 5;
     const extensionFilter =
       (dto.extensions?.length ?? 0) > 0
         ? (dto.extensions ?? []).join(',')
         : null;
+
+    if (dto.dryRun) {
+      const preview = await this.previewSync(
+        dto.prefix ?? undefined,
+        extensionFilter
+          ? extensionFilter.split(',').filter(Boolean)
+          : undefined,
+      );
+      return { dryRun: true, ...preview };
+    }
 
     if (this.runningJobId) {
       this.logger.log(
@@ -69,6 +90,26 @@ export class SyncService {
       );
     });
     return { jobId: job.id, message: 'Sync job started.' };
+  }
+
+  private async previewSync(
+    prefix: string | undefined,
+    extensions: string[] | undefined,
+  ): Promise<{ totalFiles: number; totalBytes: number; keys: string[] }> {
+    let r2Objects = await this.r2.listObjects(prefix);
+    if (extensions?.length) {
+      const set = new Set(extensions.map((e) => e.toLowerCase()));
+      r2Objects = r2Objects.filter((o) => {
+        const ext = pathExt(o.key).toLowerCase();
+        return set.has(ext);
+      });
+    }
+    const totalBytes = r2Objects.reduce((s, o) => s + Number(o.size ?? 0), 0);
+    return {
+      totalFiles: r2Objects.length,
+      totalBytes,
+      keys: r2Objects.map((o) => o.key),
+    };
   }
 
   private async runJob(jobId: string): Promise<void> {
@@ -147,6 +188,7 @@ export class SyncService {
         `[${jobId}] Syncing ${totalFiles} files (concurrency=${concurrency})`,
       );
       for (let offset = 0; offset < totalFiles; offset += FETCH_BATCH_SIZE) {
+        if (this.cancelledJobIds.has(jobId)) break;
         const files = await this.prisma.syncedFile.findMany({
           where: { syncJobId: jobId },
           orderBy: { key: 'asc' },
@@ -155,6 +197,7 @@ export class SyncService {
         });
         const JOB_UPDATE_EVERY = 1000;
         for (let i = 0; i < files.length; i += concurrency) {
+          if (this.cancelledJobIds.has(jobId)) break;
           const batch = files.slice(i, i + concurrency);
           const results = await Promise.all(
             batch.map((f) =>
@@ -201,36 +244,49 @@ export class SyncService {
         }
       }
 
-      this.logger.log(
-        `[${jobId}] Checking for deleted files (in MinIO but not in R2)`,
-      );
-      const minioKeys = await this.minio.listObjectKeys(prefix);
-      const r2KeySet = new Set(r2Objects.map((o) => o.key));
-      let deletedCount = 0;
-      for (const key of minioKeys) {
-        if (!r2KeySet.has(key)) {
-          await this.prisma.deletedFile.upsert({
-            where: {
-              syncJobId_key: { syncJobId: jobId, key },
-            },
-            create: { syncJobId: jobId, key },
-            update: {},
-          });
-          deletedCount++;
+      if (this.cancelledJobIds.has(jobId)) {
+        await this.prisma.syncJob.update({
+          where: { id: jobId },
+          data: {
+            status: 'CANCELLED',
+            completedAt: new Date(),
+          },
+        });
+        this.logger.log(`[${jobId}] CANCELLED by request`);
+        await this.notifyWebhook(jobId);
+      } else {
+        this.logger.log(
+          `[${jobId}] Checking for deleted files (in MinIO but not in R2)`,
+        );
+        const minioKeys = await this.minio.listObjectKeys(prefix);
+        const r2KeySet = new Set(r2Objects.map((o) => o.key));
+        let deletedCount = 0;
+        for (const key of minioKeys) {
+          if (!r2KeySet.has(key)) {
+            await this.prisma.deletedFile.upsert({
+              where: {
+                syncJobId_key: { syncJobId: jobId, key },
+              },
+              create: { syncJobId: jobId, key },
+              update: {},
+            });
+            deletedCount++;
+          }
         }
-      }
 
-      await this.prisma.syncJob.update({
-        where: { id: jobId },
-        data: {
-          status: 'COMPLETED',
-          completedAt: new Date(),
-          deletedFiles: deletedCount,
-        },
-      });
-      this.logger.log(
-        `[${jobId}] COMPLETED — synced=${synced} skipped=${skipped} failed=${failed} deletedFlagged=${deletedCount}`,
-      );
+        await this.prisma.syncJob.update({
+          where: { id: jobId },
+          data: {
+            status: 'COMPLETED',
+            completedAt: new Date(),
+            deletedFiles: deletedCount,
+          },
+        });
+        this.logger.log(
+          `[${jobId}] COMPLETED — synced=${synced} skipped=${skipped} failed=${failed} deletedFlagged=${deletedCount}`,
+        );
+        await this.notifyWebhook(jobId);
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.logger.error(`[${jobId}] FAILED — ${message}`);
@@ -242,7 +298,9 @@ export class SyncService {
           errorMessage: message,
         },
       });
+      await this.notifyWebhook(jobId);
     } finally {
+      this.cancelledJobIds.delete(jobId);
       this.runningJobId = null;
       const nextId = this.queue.shift();
       if (nextId) {
@@ -327,6 +385,114 @@ export class SyncService {
 
   getQueue(): { running: string | null; queued: string[] } {
     return { running: this.runningJobId, queued: [...this.queue] };
+  }
+
+  async cancelJob(jobId: string): Promise<{ message: string }> {
+    const job = await this.prisma.syncJob.findUnique({
+      where: { id: jobId },
+    });
+    if (!job) throw new NotFoundException('Job not found');
+    if (job.status === 'RUNNING' && this.runningJobId === jobId) {
+      this.cancelledJobIds.add(jobId);
+      return {
+        message: 'Cancel requested. Job will stop after the current batch.',
+      };
+    }
+    if (job.status === 'QUEUED') {
+      const idx = this.queue.indexOf(jobId);
+      if (idx !== -1) {
+        this.queue.splice(idx, 1);
+        await this.prisma.syncJob.update({
+          where: { id: jobId },
+          data: { status: 'CANCELLED', completedAt: new Date() },
+        });
+        return { message: 'Job removed from queue and marked as CANCELLED.' };
+      }
+    }
+    return {
+      message: `Job is ${job.status}; only RUNNING or QUEUED jobs can be cancelled.`,
+    };
+  }
+
+  async retryFailedFiles(
+    jobId: string,
+  ): Promise<{ message: string; retried: number }> {
+    const job = await this.prisma.syncJob.findUnique({
+      where: { id: jobId },
+      include: { files: true },
+    });
+    if (!job) throw new NotFoundException('Job not found');
+    const failed = job.files.filter((f) => f.status === 'FAILED');
+    if (failed.length === 0) {
+      return { message: 'No failed files to retry.', retried: 0 };
+    }
+    await this.prisma.syncedFile.updateMany({
+      where: { syncJobId: jobId, status: 'FAILED' },
+      data: { status: 'PENDING', retryCount: 0, errorMessage: null },
+    });
+    const concurrency = Math.min(job.concurrency, failed.length);
+    const SYNC_MAX_RETRIES = 3;
+    let synced = 0;
+    let stillFailed = 0;
+    for (let i = 0; i < failed.length; i += concurrency) {
+      const batch = failed.slice(i, i + concurrency);
+      const results = await Promise.all(
+        batch.map((f) =>
+          this.syncOneFile(jobId, f.key, f.etag, SYNC_MAX_RETRIES, f.size),
+        ),
+      );
+      for (const r of results) {
+        if (r.result === 'SYNCED') synced++;
+        else if (r.result === 'FAILED') stillFailed++;
+      }
+    }
+    const jobNow = await this.prisma.syncJob.findUnique({
+      where: { id: jobId },
+    });
+    if (jobNow) {
+      await this.prisma.syncJob.update({
+        where: { id: jobId },
+        data: {
+          failedFiles: jobNow.failedFiles - synced + stillFailed,
+          syncedFiles: jobNow.syncedFiles + synced,
+        },
+      });
+    }
+    return {
+      message: `Retried ${failed.length} failed file(s): ${synced} synced, ${stillFailed} still failed.`,
+      retried: failed.length,
+    };
+  }
+
+  private async notifyWebhook(jobId: string): Promise<void> {
+    const url = this.config.get<string>('SYNC_WEBHOOK_URL');
+    if (!url) return;
+    try {
+      const job = await this.prisma.syncJob.findUnique({
+        where: { id: jobId },
+      });
+      if (!job) return;
+      await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          event: 'sync.job.finished',
+          jobId: job.id,
+          status: job.status,
+          totalFiles: job.totalFiles,
+          syncedFiles: job.syncedFiles,
+          skippedFiles: job.skippedFiles,
+          failedFiles: job.failedFiles,
+          deletedFiles: job.deletedFiles,
+          errorMessage: job.errorMessage ?? undefined,
+          completedAt: job.completedAt?.toISOString(),
+        }),
+      });
+    } catch (e) {
+      this.logger.warn(
+        `Webhook POST failed for job ${jobId}: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
   }
 
   async getJobFiles(

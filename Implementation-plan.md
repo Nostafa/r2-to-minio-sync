@@ -317,10 +317,10 @@
 
 ## Phase 9: Optional Enhancements (Future)
 
-- [ ] Add `POST /api/sync/:jobId/cancel` to abort a running job
-- [ ] Add `POST /api/sync/:jobId/retry-failed` to re-process only failed files
-- [ ] Add webhook notifications on job completion (success/failure)
-- [ ] Add `dryRun: true` mode that previews what would be synced
+- [x] Add `POST /api/sync/:jobId/cancel` to abort a running job
+- [x] Add `POST /api/sync/:jobId/retry-failed` to re-process only failed files
+- [x] Add webhook notifications on job completion (success/failure)
+- [x] Add `dryRun: true` mode that previews what would be synced
 - [ ] Add `x-api-key` guard to protect endpoints
 - [ ] Dockerize with `Dockerfile` + `docker-compose.yml`
 
@@ -328,14 +328,16 @@
 
 ## API Reference (Quick)
 
-| Method | Endpoint                   | Description                                  |
-| ------ | -------------------------- | -------------------------------------------- |
-| POST   | `/api/sync`                | Start or queue a sync job                    |
-| GET    | `/api/sync`                | List recent jobs                             |
-| GET    | `/api/sync/queue`          | Current queue state                          |
-| GET    | `/api/sync/:jobId`         | Job progress (percentage, counts, status)    |
-| GET    | `/api/sync/:jobId/files`   | File-level details (`?status=FAILED&page=1`) |
-| GET    | `/api/sync/:jobId/deleted` | Files in MinIO that were removed from R2     |
+| Method | Endpoint                       | Description                                                  |
+| ------ | ------------------------------ | ------------------------------------------------------------ |
+| POST   | `/api/sync`                    | Start or queue a sync job (body: `prefix`, `extensions`, `concurrency`, `dryRun`) |
+| GET    | `/api/sync`                    | List recent jobs                                             |
+| GET    | `/api/sync/queue`              | Current queue state                                          |
+| POST   | `/api/sync/:jobId/cancel`      | Abort a running job or remove from queue                     |
+| POST   | `/api/sync/:jobId/retry-failed`| Re-process only failed files for that job                    |
+| GET    | `/api/sync/:jobId`             | Job progress (percentage, counts, status)                    |
+| GET    | `/api/sync/:jobId/files`       | File-level details (`?status=FAILED&page=1`)                  |
+| GET    | `/api/sync/:jobId/deleted`     | Files in MinIO that were removed from R2                     |
 
 ---
 
